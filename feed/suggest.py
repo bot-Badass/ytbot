@@ -471,6 +471,22 @@ def slot_coverage(intro: dict) -> dict[str, int]:
 ALLERGEN_BASE = 10
 
 
+def allergen_early(intro: dict) -> bool:
+    """Рано для нового алергену: база менше 10 продуктів або за тиждень уже був інший."""
+    base = sum(1 for r in intro.values() if r["status"] != "avoid")
+    week_ago = (max((r["last_ts"] for r in intro.values()), default=0)) - 7 * 86400
+    recent = any(catalog.product(c) and catalog.product(c).get("allergen") and r["first_ts"] >= week_ago
+                 for c, r in intro.items())
+    return base < ALLERGEN_BASE or recent
+
+
+def next_allergen(months: int, intro: dict, stock: list[str] | None = None) -> tuple[str | None, bool]:
+    """Наступний алерген у тому ж порядку, що й next_products, і чи зараз для нього рано."""
+    items = next_products(months, intro, stock, limit=len(catalog.products()))
+    code = next((c for c, _ in items if catalog.product(c).get("allergen")), None)
+    return code, allergen_early(intro)
+
+
 def next_products(months: int, intro: dict, stock: list[str] | None = None,
                   limit: int = 3, exclude: frozenset[str] | set[str] = frozenset()) -> list[tuple[str, str]]:
     """Що логічно ввести наступним. Пари (код, чому саме він).
@@ -498,11 +514,7 @@ def next_products(months: int, intro: dict, stock: list[str] | None = None,
     # ⭐ Алергени першими - лише коли є база (10+ продуктів) і за тиждень не було
     # іншого нового алергену. Інакше шестимісячному з 6 овочами бот підряд радив
     # вівсянку, макарони, хліб, лосось, яйце, йогурт (відгук #563 21.10)
-    base = sum(1 for r in intro.values() if r["status"] != "avoid")
-    week_ago = (max((r["last_ts"] for r in intro.values()), default=0)) - 7 * 86400
-    recent = any(catalog.product(c) and catalog.product(c).get("allergen") and r["first_ts"] >= week_ago
-                 for c, r in intro.items())
-    early = base < ALLERGEN_BASE or recent
+    early = allergen_early(intro)
 
     def order(code: str) -> tuple:
         p = catalog.product(code)

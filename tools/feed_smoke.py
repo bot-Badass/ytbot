@@ -1156,6 +1156,63 @@ async def main() -> None:
     _cards.render = _real
     print("вітання з місяцем: день/догін/межі, один раз, 6 міс без дубля, вага→зріст з приростом")
 
+    # ── 11.12: екрани «Алергени» і «Залізо» для 5, 7 і 13 міс ──
+    from feed import achievements as _ach
+    for code in list(ui.ALLERGEN_FIRST.values()) + list(ui.IRON_ANIMAL + ui.IRON_PLANT + ui.IRON_C):
+        assert catalog.product(code), f"код {code} з екранів алергенів/заліза не існує"
+    assert all(catalog.recipe(r) for r in ui.IRON_RECIPES)
+    for g in _ach.ALLERGEN_GROUPS:
+        assert ui.allergen_group_codes(g), f"група {g} без продуктів"
+        assert "maslo" not in ui.allergen_group_codes(g), "масло (сліди) рахується як молоко"
+    alg_kids = {}
+    for uid, nm, mon in ((601, "Алерг5", 5), (602, "Алерг7", 7), (603, "Алерг13", 13)):
+        y, m = divmod(today.year * 12 + today.month - 1 - mon, 12)
+        b = date(y, m + 1, min(today.day, calendar.monthrange(y, m + 1)[1]))
+        u_ = User(uid, nm)
+        db.add_child(db.create_family(uid, nm), nm, b.isoformat(), "girls")
+        alg_kids[nm] = (u_, Context(bot), db.child_of(uid))
+    u5, c5, k5 = alg_kids["Алерг5"]
+    await press("f:alg", u5, c5)
+    assert "6 місяців" in bot.sent[-1] and "f:prep" in callbacks(bot.last_kb), bot.sent[-1][:200]
+    await press("f:iron", u5, c5)
+    assert "Залізо" in bot.sent[-1]
+    u7, c7, k7 = alg_kids["Алерг7"]
+    db.mark_tried(k7["id"], ["kabachok", "brokoli", "garbuz", "morkva", "yabluko", "grusha", "kurka",
+                             "indychka", "grechka", "oliia", "kartoplia", "banan"])
+    db.mark_tried(k7["id"], ["yogurt", "maslo"])           # молоко введено, масло - лише сліди
+    db.add_meal(k7["id"], "lunch", ["yaitse"], u7.id)        # яйце пробуємо (trying)
+    await press("f:alg", u7, c7)
+    scr = bot.sent[-1]
+    assert "1 з 9" in scr, scr[:120]
+    assert "Яйце | 🆕 пробуємо" in scr or ("Яйце" in scr and "пробуємо" in scr), scr
+    assert "f:p:yogurt" not in callbacks(bot.last_kb) and "f:p:losos" in callbacks(bot.last_kb)
+    assert "правило трьох днів" in scr, "алерген радить, поки триває правило трьох днів"
+    db.set_status(k7["id"], "yaitse", "ok")
+    await press("f:alg", u7, c7)
+    assert "2 з 9" in bot.sent[-1] and "Наступний алерген" in bot.sent[-1], bot.sent[-1][:400]
+    db.mark_tried(k7["id"], ["losos"])
+    db.set_status(k7["id"], "losos", "avoid")
+    await press("f:alg", u7, c7)
+    assert "не підходить" in bot.sent[-1] and "лікар" in bot.sent[-1]
+    await press("f:iron", u7, c7)
+    assert "✅ Курка" in bot.sent[-1] and "f:r:r54" in callbacks(bot.last_kb), bot.sent[-1][:300]
+    u13, c13, k13 = alg_kids["Алерг13"]
+    db.mark_tried(k13["id"], [c for g in _ach.ALLERGEN_GROUPS for c in ui.allergen_group_codes(g)[:1]])
+    await press("f:alg", u13, c13)
+    assert "9 з 9" in bot.sent[-1] and "регулярно" in bot.sent[-1]
+    await press("f:iron", u13, c13)
+    await press("f:lib", u13, c13)
+    assert {"f:alg", "f:iron"} <= set(callbacks(bot.last_kb))
+    await press("f:stats", u13, c13)
+    assert "f:alg" in callbacks(bot.last_kb)
+    for q, cb in [("Алергени", "Алергени ·"), ("Покажи алергени", "Алергени ·"),
+                  ("Покажи перелік алергенів", "Алергени ·"), ("Залізо", "🥩 Залізо")]:
+        await handlers.on_free_text(Update(bot, u7, text=q), c7)
+        assert cb in bot.sent[-1], f"«{q}» -> {bot.sent[-1][:80]}"
+    await handlers.on_free_text(Update(bot, u7, text="скільки заліза треба дитині на день, підкажіть?"), c7)
+    assert "f:iron" in callbacks(bot.last_kb), "довге питання про залізо без кнопки екрана"
+    print("алергени і залізо: 5/7/13 міс, сліди не рахуються, нагляд/не підходить, пошук веде на екрани")
+
     print(f"\nнайбільша клавіатура: {widest[1]} кнопок, {widest[2]} байт - {widest[0]}")
     print(f"екранів перевірено: {screens}, повідомлень надіслано: {len(bot.sent)}")
     if errors:

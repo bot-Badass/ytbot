@@ -514,6 +514,7 @@ def library(child, intro: dict, show_rare: bool = False) -> tuple[str, M]:
     if hidden:
         rows.append([B("🙈 Сховати рідкісні" if show_rare else f"🥬 Показати рідкісні · {hidden}",
                        callback_data="f:rare:lib")])
+    rows.append([B("❗ Алергени", callback_data="f:alg"), B("🥩 Залізо", callback_data="f:iron")])
     rows.append([B("🏠 Головна", callback_data="f:home")])
     return "\n".join(lines), M(rows)
 
@@ -1048,6 +1049,7 @@ def stats(child, intro: dict) -> tuple[str, M]:
     rows = []
     if missing:
         rows.append([B("🎯 Що ввести далі", callback_data="f:next", style="primary")])
+    rows.append([B("❗ Алергени по групах", callback_data="f:alg")])
     rows.append([B("‹ Щоденник", callback_data="f:diary"), B("🏠 Головна", callback_data="f:home")])
     return Rich("".join(parts)), M(rows)
 
@@ -1687,6 +1689,150 @@ def next_up(child, intro: dict, items: list[tuple[str, str]], hold: list[str],
     rows.append([B("📅 План на завтра", callback_data="f:plan", style="primary")])
     rows.append([B("🛒 Покупки на тиждень", callback_data="f:frbuy"),
                  B("🏠 Головна", callback_data="f:home")])
+    return Rich("".join(parts)), M(rows)
+
+
+# ─────────────────────────── алергени і залізо ───────────────────────────
+
+# 11.12: шукали «Алергени», «Покажи перелік алергенів». Групи ті самі, що в досягненні
+# «Сміливець» (achievements.ALLERGEN_GROUPS), стан рахується тією ж логікою.
+ALLERGEN_FIRST = {"Молоко": "yogurt", "Яйце": "yaitse", "Риба": "losos", "Глютен": "manna",
+                  "Арахіс": "arakhis", "Горіхи": "mygdal_pas", "Кунжут": "tahini",
+                  "Селера": "selera", "Морепродукти": "krevetky"}
+ALLERGEN_SOURCE = "<p><i>Довідка на основі рекомендацій NHS і AAP. Не замінює педіатра.</i></p>"
+
+
+def _allergen_keys(code: str) -> set[str]:
+    """Ключі алергену без «слідів» (масло, гхі - не знайомство з білком молока)."""
+    raw = (catalog.product(code) or {}).get("allergen") or ""
+    return {x.split("(")[0].strip() for x in raw.split(",") if "сліди" not in x}
+
+
+def allergen_group_codes(group: str) -> list[str]:
+    keys = achievements.ALLERGEN_GROUPS[group]
+    return [c for c, p in catalog.products().items()
+            if _allergen_keys(c) & keys and not p.get("rare")]
+
+
+def allergens_screen(child, intro: dict, stock: list[str] | None = None) -> tuple[str, M]:
+    months = months_of(child)
+    done = set(achievements.allergens_done(intro))
+    groups = achievements.ALLERGEN_GROUPS
+    prep = months < PREP_UNTIL and not intro
+    parts = [f"<h3>❗ Алергени · {len(done)} з {len(groups)}</h3>",
+             chips(f"{esc(child['name'])}, {growth.age_text(birth_date(child))}",
+                   "✅ введено · 🆕 пробуємо · ⬜ ще ні")]
+    body, todo = "", []
+    for g in groups:
+        codes = allergen_group_codes(g)
+        tried = [c for c in codes if c in intro]
+        status = {intro[c]["status"] for c in tried}
+        if "avoid" in status:
+            state = "⛔ не підходить"
+        elif "watch" in status:
+            state = "👀 під наглядом"
+        elif g in done:
+            state = "✅"
+        elif tried:
+            state = "🆕 пробуємо"
+        else:
+            start = min((catalog.product(c)["from_month"] for c in codes), default=6)
+            state = f"⬜ з {start} міс"
+            todo.append(g)
+        what = ", ".join(catalog.name(c).rstrip(catalog.ALLERGEN_MARK).lower() for c in tried[:3])
+        body += f"<tr><td>{g}</td><td>{state}</td><td>{esc(what)}</td></tr>"
+    parts.append("<table><tr><th>Група</th><th>Стан</th><th>Що їли</th></tr>" + body + "</table>")
+
+    rows: list[list[B]] = []
+    nxt = None
+    if prep:
+        parts.append("<p>Алергени вводять з початком прикорму, близько 6 місяців: по одному і "
+                     "невеликою порцією, щоб помітити реакцію. Доказів, що відкладання на потім "
+                     "захищає від алергії, немає.</p><p>Якщо в дитини важка екзема або вже є алергія на яйце, "
+                     "перед арахісом порадьтеся з лікарем.</p>")
+        rows.append([B("🌱 Готуємось до прикорму", callback_data="f:prep", style="primary")])
+    else:
+        hold = suggest.holding(intro, db.now())
+        if hold:
+            parts.append("<p>⏳ Зараз триває правило трьох днів (" + ", ".join(catalog.name(c) for c in hold[:2])
+                         + "), тож новий алерген - після нього.</p>")
+        else:
+            nxt, early = suggest.next_allergen(feed_months(child), intro, stock)
+            if nxt and early:
+                parts.append(f"<p>🎯 Наступний алерген за планом: <b>{catalog.label(nxt)}</b>. "
+                             "Порадю його трохи згодом: новий алерген іде першим, коли в меню вже 10+ "
+                             "продуктів і за тиждень не було іншого нового алергену.</p>")
+            elif nxt:
+                parts.append(f"<p>🎯 Наступний алерген за планом: <b>{catalog.label(nxt)}</b>. "
+                             "Вводимо по одному, невеликою порцією, зранку, а коли переніс добре - "
+                             "даємо регулярно.</p>")
+            elif todo:
+                parts.append("<p>Решту алергенів бот поки не радить: після реакції група "
+                             "чекає на рішення лікаря.</p>")
+        if suggest.blocked_allergens(intro):
+            parts.append("<p><i>Після «не підходить» групу алергену бот не пропонує - "
+                         "далі разом з лікарем.</i></p>")
+        if not todo:
+            parts.append("<p>Усі 9 груп уже знайомі. Тепер головне - давати їх регулярно.</p>")
+    parts.append(ALLERGEN_SOURCE)
+
+    rows += _rows([B(catalog.label(ALLERGEN_FIRST[g]), callback_data=f"f:p:{ALLERGEN_FIRST[g]}")
+                   for g in todo if ALLERGEN_FIRST.get(g) in catalog.products()])
+    if nxt:
+        rec = next((r for r in catalog.recipes_with([nxt]) if r["age_from"] <= months), None)
+        if rec:
+            rows.append([_recipe_button(rec, months)])
+    if not prep:
+        rows.append([B("🎯 Що ввести далі", callback_data="f:next", style="primary"),
+                     B("⚠️ Реакції", callback_data="f:rxlog")])
+    rows.append([B("🥕 Продукти", callback_data="f:lib"), B("🏠 Головна", callback_data="f:home")])
+    return Rich("".join(parts)), M(rows)
+
+
+# 11.12: шукали «Залізо». Факти лише з NHS, AAP (HealthyChildren) і Solid Starts:
+# запаси з утроби до ~6 міс зменшуються; потрібне для мозку й імунітету; з мʼяса, птиці,
+# риби засвоюється легше; рослинне - разом з вітаміном C; про краплі - педіатр.
+IRON_ANIMAL = ("pechinka", "pechinka_y", "yalovychyna", "telyatyna", "baranyna", "indychka",
+               "kurka", "kachka", "losos", "sardyna")
+IRON_PLANT = ("sochevytsia", "nut", "kvasolia", "tofu", "khumus", "grechka", "vivsianka",
+              "psheno", "kinoa", "yaitse", "shpynat")
+IRON_C = ("brokoli", "perets", "pomidor", "kivi", "polunytsia", "apelsyn")
+IRON_RECIPES = ("r09", "r54", "r55", "r56", "r57")
+
+
+def _iron_line(codes: tuple[str, ...], intro: dict, months: int) -> str:
+    return " · ".join(f"{mark(c, intro, months)} {esc(catalog.product(c)['name'])}"
+                      for c in codes if catalog.product(c))
+
+
+def iron_screen(child, intro: dict) -> tuple[str, M]:
+    months = months_of(child)
+    have = [c for c in IRON_ANIMAL + IRON_PLANT if c in intro and intro[c]["status"] != "avoid"]
+    parts = ["<h3>🥩 Залізо</h3>",
+             chips(f"{esc(child['name'])}, {growth.age_text(birth_date(child))}",
+                   f"з джерел заліза вже їсть {len(have)}"),
+             "<p>Запаси заліза, з якими дитина народилась, приблизно до 6 місяців зменшуються. "
+             "Молоко чи суміш і далі його дають, але з прикормом частину має давати їжа. "
+             "Залізо потрібне для розвитку мозку та імунітету.</p>",
+             "<p>Тому продукти із залізом варто пропонувати регулярно, з перших тижнів прикорму.</p>",
+             "<h4>🥩 Мʼясо, птиця, риба</h4><p>Звідси залізо засвоюється найлегше.</p>",
+             f"<p>{_iron_line(IRON_ANIMAL, intro, months)}</p>",
+             "<h4>🌱 Бобові, крупи, яйце, зелень</h4>"
+             "<p>Тут заліза теж багато, але засвоюється воно гірше. Подавай поруч продукт із "
+             "вітаміном C - так заліза засвоїться більше.</p>",
+             f"<p>{_iron_line(IRON_PLANT, intro, months)}</p>",
+             "<h4>🍊 Вітамін C поруч</h4>",
+             f"<p>{_iron_line(IRON_C, intro, months)}</p>",
+             "<p><i>Чи потрібні дитині краплі заліза, вирішує педіатр. "
+             "Довідка на основі NHS, AAP і Solid Starts.</i></p>"]
+    rows: list[list[B]] = []
+    fresh = [c for c in IRON_ANIMAL + IRON_PLANT
+             if c not in intro and catalog.product(c) and catalog.product(c)["from_month"] <= max(months, 6)]
+    rows += _rows([B(catalog.label(c), callback_data=f"f:p:{c}") for c in fresh[:4]])
+    recs = [catalog.recipe(r) for r in IRON_RECIPES if catalog.recipe(r)]
+    recs.sort(key=lambda r: (r["age_from"] > months, r["age_from"]))
+    rows += [[_recipe_button(r, months)] for r in recs]
+    rows.append([B("🎯 Що ввести далі", callback_data="f:next"), B("🏠 Головна", callback_data="f:home")])
     return Rich("".join(parts)), M(rows)
 
 

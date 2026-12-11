@@ -980,6 +980,12 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         added = db.pantry_add(fid, codes, user.id)
         return await _show(update, *ui.fridge_added(added, [c for c in codes if c not in added]))
 
+    if action == "alg":
+        return await _show(update, *ui.allergens_screen(child, intro, db.pantry_codes(fid)))
+
+    if action == "iron":
+        return await _show(update, *ui.iron_screen(child, intro))
+
     if action == "lib":
         return await _show(update, *ui.library(child, intro, show_rare))
 
@@ -1270,6 +1276,15 @@ async def _invite_in_text(update: Update, query: str) -> bool:
     return True
 
 
+def _direct_screen(cb: str, child, intro: dict, context: ContextTypes.DEFAULT_TYPE):
+    """Екран, на який веде короткий пошуковий запит (search.DIRECT)."""
+    if cb == "f:alg":
+        return ui.allergens_screen(child, intro, db.pantry_codes(child["family_id"]))
+    if cb == "f:iron":
+        return ui.iron_screen(child, intro)
+    return ui.home(child, intro)
+
+
 async def on_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Будь-який інший текст: показуємо головну, а не мовчимо."""
     track(update)
@@ -1290,6 +1305,10 @@ async def on_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         context.user_data["rq"] = {"q": query[:200], "rfind": 0}   # «‹ До пошуку» з картки рецепта
         text, kb = _search_screen(child, query, res, False)
         await _send(update, text, kb)
+        return
+    screen = search.direct(query)
+    if screen:
+        await _send(update, *_direct_screen(screen, child, intro, context))
         return
     when = None if "народж" in query.lower() else parse_when(query, loose=True)
     if when:
