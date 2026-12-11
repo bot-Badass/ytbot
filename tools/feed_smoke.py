@@ -984,7 +984,7 @@ async def main() -> None:
         db.set_kv(a_fid, "style", old_style)
     for r in catalog.recipes():
         check_rich(f"recipe {r['id']}", str(ui.recipe_card(alisa, r["id"])[0]))
-    print("рецепти: подача на всіх 41, фільтр лише для тих, хто вибрав, «До пошуку» повертає результати")
+    print("рецепти: подача на всіх рецептах, фільтр лише для тих, хто вибрав, «До пошуку» повертає результати")
 
     # ── «Нам N місяців»: картка в день місяця, догін 1 доба, один раз, збіг із 6 міс ──
     from feed import birthday, cards as _cards
