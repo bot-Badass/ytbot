@@ -574,10 +574,24 @@ async def main() -> None:
                     ("Ні, це було 22 червня", "f:day:"),
                     ("Сьогодні об 11:30 був прийом", "f:day:0:1130"),
                     ("Як вести продукт задеім числом?", "f:day:1"),
-                    ("Новий день", "f:diary")]:
+                    ("Новий день", "f:day:ask")]:
         await handlers.on_free_text(Update(bot, max_u, text=q), ctx)
         got = callbacks(bot.last_kb)
         assert any(c.startswith(want) for c in got), f"«{q}» -> {got}"
+    # дата в тексті не перебиває інші підказки, а «що їли вчора» - це вчорашній день
+    for q, want in [("вага 8.4", "f:grow"), ("Вчора бот не надіслав нагадування", "f:set"),
+                    ("Як вести що вчора вперше спробували?", "f:day:1"), ("Що їли вчора?", "f:day:1"),
+                    ("У нас висип, що робити?", "f:rxlog"), ("дата народження 15.01.2026", "f:diary")]:
+        await handlers.on_free_text(Update(bot, max_u, text=q), ctx)
+        got = callbacks(bot.last_kb)
+        assert want in got and "f:fbsend" in got, f"«{q}» -> {got}"
+    # покинута дата не чіпляється до запису через годину
+    await press("f:day:3")
+    ctx.user_data["day_ts"] -= 3600
+    await press("f:r:r45")
+    await press("f:ru:r45")
+    assert "сьогодні" in bot.sent[-1], "стара обрана дата прилипла до нового запису"
+    await press("f:home")
     await press("f:day:0:1130")
     await press("f:sel:kabachok")
     await press("f:save")

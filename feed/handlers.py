@@ -90,9 +90,15 @@ def _rare(family_id: int) -> bool:
 MEAL_HOUR = {"breakfast": 9, "lunch": 13, "dinner": 19, "snack": 16}
 
 
+DAY_TTL = 30 * 60   # обрана дата живе пів години: покинутий вибір не має чіплятись до нового запису
+
+
 def _meal_day(context: ContextTypes.DEFAULT_TYPE) -> date | None:
     iso = context.user_data.get("day")
     if not iso:
+        return None
+    if db.now() - context.user_data.get("day_ts", 0) > DAY_TTL:
+        _forget_day(context)
         return None
     try:
         return date.fromisoformat(iso)
@@ -101,6 +107,8 @@ def _meal_day(context: ContextTypes.DEFAULT_TYPE) -> date | None:
 
 
 def _meal_at(context: ContextTypes.DEFAULT_TYPE) -> str | None:
+    if not _meal_day(context):
+        return None
     at = context.user_data.get("at")
     return at if isinstance(at, str) and TIME_RE.fullmatch(at) else None
 
@@ -130,6 +138,7 @@ def _meal_when(context: ContextTypes.DEFAULT_TYPE) -> str:
 
 def _set_day(context: ContextTypes.DEFAULT_TYPE, day: date, at: str | None = None) -> None:
     context.user_data["day"] = day.isoformat()
+    context.user_data["day_ts"] = db.now()
     if at:
         context.user_data["at"] = at
     else:
@@ -137,8 +146,8 @@ def _set_day(context: ContextTypes.DEFAULT_TYPE, day: date, at: str | None = Non
 
 
 def _forget_day(context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data.pop("day", None)
-    context.user_data.pop("at", None)
+    for key in ("day", "at", "day_ts"):
+        context.user_data.pop(key, None)
 
 
 MONTHS_GEN = ("січ", "лют", "берез", "квіт", "трав", "черв",
@@ -1319,24 +1328,28 @@ async def on_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         text, kb = _search_screen(child, query, res, False)
         await _send(update, text, kb)
         return
-    screen = search.direct(query)
-    if screen:
-        await _send(update, *_direct_screen(screen, child, intro, context))
-        return
-    when = None if "народж" in query.lower() else parse_when(query, loose=True)
-    if when:
+    tip = search.hint(query)
+    when = parse_when(query, loose=True)
+    # дата в тексті перемагає лише там, де підказка мовчить або сама про «що їли»:
+    # «вага 8.4» і «вчора не прийшло нагадування» - це не запис за дату
+    if when and (not tip or tip[2][0][1] == "f:eaten" or tip[2][0][1].startswith("f:day")):
         # «Ні, це було 22 червня», «сьогодні об 11:30 був прийом»: одразу кнопка запису
         day, at = when
         back = (datetime.now(ui.TZ).date() - day).days
         label = ui.when_label(day, at)
         cb = f"f:day:{back}" + (f":{at.replace(':', '')}" if at else "")
+        context.user_data["fb_draft"] = query[:feedback.TEXT_LIMIT]
         await update.message.reply_text(
             f"📅 Записати прийом за {label}? Обереш продукти, і запис ляже в цей день щоденника.",
             reply_markup=M([[B(f"🍽 Записати за {label}", callback_data=cb)],
                             [B(f"📔 Щоденник за {ui.day_label(day)}", callback_data=f"f:diary:{-back}")],
+                            [B("💬 Не те, надіслати автору", callback_data="f:fbsend")],
                             [B("🏠 Головна", callback_data="f:home")]]))
         return
-    tip = search.hint(query)
+    screen = search.direct(query)
+    if screen:
+        await _send(update, *_direct_screen(screen, child, intro, context))
+        return
     if tip:
         answer, guide, buttons = tip
         context.user_data["fb_draft"] = query[:feedback.TEXT_LIMIT]
