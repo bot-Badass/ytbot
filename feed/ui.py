@@ -738,8 +738,11 @@ def family_style(child) -> str | None:
     return db.get_kv(child["family_id"], "style") or None
 
 
+RECIPES_PAGE = 30   # 11.12: 75 рецептів дали клавіатуру 9 КБ, Telegram тримає близько 8
+
+
 def recipes_screen(child, show_all: bool = False, stock: list[str] | None = None,
-                   any_style: bool = False) -> tuple[str, M]:
+                   any_style: bool = False, page: int = 0) -> tuple[str, M]:
     months = months_of(child)
     style = family_style(child)
     every_style = catalog.recipes()
@@ -785,8 +788,22 @@ def recipes_screen(child, show_all: bool = False, stock: list[str] | None = None
     if stock:
         rows.append([B(f"🧊 Що зварити з наявного{f' · {len(ready)}' if ready else ''}",
                        callback_data="f:rfridge")])
-    rows += [[_recipe_button(r, months)] for r in items]
+    pages = max(1, -(-len(items) // RECIPES_PAGE))
+    page = min(max(page, 0), pages - 1)
+    if pages > 1:
+        lines.append("")
+        lines.append(f"<i>Сторінка {page + 1} з {pages}, гортай кнопками внизу.</i>")
+    rows += [[_recipe_button(r, months)]
+             for r in items[page * RECIPES_PAGE:(page + 1) * RECIPES_PAGE]]
     tail = ":any" if any_style else ""
+    if pages > 1:
+        base = f"f:rec:{'all' if show_all else 'fit'}{tail}"
+        nav = []
+        if page > 0:
+            nav.append(B("‹ Попередні", callback_data=f"{base}:p{page - 1}"))
+        if page < pages - 1:
+            nav.append(B("Далі ›", callback_data=f"{base}:p{page + 1}"))
+        rows.append(nav)
     if later:
         rows.append([B("• За віком" if not show_all else "За віком", callback_data=f"f:rec:fit{tail}"),
                      B("Усі рецепти" if not show_all else "• Усі рецепти",
@@ -864,6 +881,9 @@ def recipes_found(child, codes: list[str], found: list[dict],
     return "\n".join(lines), M(rows)
 
 
+FRIDGE_MAX = 20
+
+
 def recipes_from_fridge(child, stock: list[str]) -> tuple[str, M]:
     months = months_of(child)
     fit = catalog.recipes_for(months)
@@ -879,8 +899,11 @@ def recipes_from_fridge(child, stock: list[str]) -> tuple[str, M]:
     rows: list[list[B]] = []
     if ready:
         lines.append(f"<b>Усе є ({len(ready)}):</b>")
-        lines += [f"· {r['emoji']} {esc(r['title'])} · {esc(r['time'])}" for r in ready]
-        rows += [[_recipe_button(r, months, "f")] for r in ready]
+        # 11.12: з 75 рецептами повний холодильник давав би 75 кнопок, тримаємо в межах 8 КБ
+        lines += [f"· {r['emoji']} {esc(r['title'])} · {esc(r['time'])}" for r in ready[:FRIDGE_MAX]]
+        if len(ready) > FRIDGE_MAX:
+            lines.append(f"<i>і ще {len(ready) - FRIDGE_MAX} - у списку «‹ Рецепти»</i>")
+        rows += [[_recipe_button(r, months, "f")] for r in ready[:FRIDGE_MAX]]
     else:
         lines.append("Повного набору на жоден рецепт удома немає. "
                      "Ось що майже готове:")

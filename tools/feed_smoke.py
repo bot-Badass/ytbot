@@ -352,6 +352,8 @@ async def main() -> None:
     await press("f:save:dinner")
     await press("f:rec")
     await press("f:rec:all")
+    await press("f:rec:all:p1")                  # друга сторінка списку рецептів
+    await press("f:rec:all:p99")                 # завеликий номер не ламає
     for r in catalog.recipes():
         await press(f"f:r:{r['id']}")
     await press("f:rfridge")

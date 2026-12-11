@@ -948,8 +948,9 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return await _show(update, *ui.have(child, found, plates, intro))
 
     if action == "rec":
+        page = next((int(x[1:]) for x in parts[2:] if x[:1] == "p" and x[1:].isdigit()), 0)
         return await _show(update, *ui.recipes_screen(child, "all" in parts[2:], db.pantry_codes(fid),
-                                                      any_style="any" in parts[2:]))
+                                                      any_style="any" in parts[2:], page=page))
 
     if action == "rback":   # з рецепта назад до результатів пошуку, без повторного набору
         rq = context.user_data.get("rq")
