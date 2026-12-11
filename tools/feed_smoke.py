@@ -586,6 +586,34 @@ async def main() -> None:
     if _dt.now(ui.TZ).strftime("%H:%M") >= "11:30":
         assert ui.local(ts).strftime("%H:%M") == "11:30", ui.local(ts)
     assert ui.local(ts).date() == kyiv_today
+    # ── 11.12: страва цілком з картки рецепта ──
+    r45 = catalog.recipe("r45")
+    before = db.intro_map(child["id"])
+    await press("f:r:r45")
+    assert "f:ru:r45" in callbacks(bot.last_kb)
+    await press("f:ru:r45")
+    fresh45 = [c for c in r45["products"] if c not in before]
+    assert ctx.user_data["draft"] == r45["products"], "страва записується не повністю"
+    if fresh45:
+        assert "Уперше" in bot.sent[-1], f"немає попередження про нове: {bot.sent[-1][:200]}"
+    await press("f:save:lunch")
+    m45 = db.q1("SELECT id FROM meal ORDER BY id DESC LIMIT 1")["id"]
+    items = db.meal_codes(m45)
+    assert sorted(items) == sorted(set(r45["products"])) and len(items) == len(set(items)), items
+    times = {c: db.intro_map(child["id"])[c]["times"] for c in r45["products"]}
+    await press("f:r:r45")
+    await press("f:ru:r45")
+    assert "Уперше" not in bot.sent[-1], "повторна страва знову «вперше»"
+    await press("f:save:dinner")
+    after = db.intro_map(child["id"])
+    assert all(after[c]["times"] == times[c] + 1 for c in r45["products"]), "продукти страви задвоїлись"
+    rows = db.q("SELECT code, COUNT(*) n FROM intro WHERE child_id=? GROUP BY code HAVING n>1", (child["id"],))
+    assert not rows, "дубль у введених продуктах"
+    # «ввели борщ, але не можу зробити запис» - пошук веде до рецепта з кнопкою запису
+    await handlers.on_free_text(Update(bot, max_u, text="ввели борщ, але не можу зробити запис"), ctx)
+    assert "Записати, що їли" in bot.sent[-1] and "f:r:r44:s" in callbacks(bot.last_kb), bot.sent[-1][:200]
+    print(f"страва цілком: борщ з куркою {len(r45['products'])} продуктів, нових {len(fresh45)}, без дублів")
+
     print("запис за дату/час: з щоденника, з тексту «вчора 11:30», живі фрази -> кнопка запису")
 
     # ── що ввести далі ──
@@ -760,7 +788,7 @@ async def main() -> None:
     assert cards.for_achievement(alisa, "taste", 5) is None
     real_render = cards.render
 
-    async def fake_render(page):
+    async def fake_render(page, height=1350):
         return b"png"
     cards.render = fake_render
     db.mark_tried(alisa["id"], [c for c in catalog.products() if not catalog.product(c).get("allergen")][:30])
@@ -773,7 +801,9 @@ async def main() -> None:
     # підсумок місяця під сторіз: заклик замість підпису, кнопка шле фото з ref-посиланням
     st = cards.month(alisa, now.year, now.month, story=True)
     if st:
-        assert "Ведемо щоденник" in st and "story" in st and 'class="foot"' not in st
+        # 11.12: «Ведемо щоденник» з шаблону давно прибрали, а асерт спав, бо в смоуку
+        # не набиралось 10 прийомів за місяць; тепер набирається
+        assert "MalenkyiVsesvitBot" in st and 'class="card s"' in st and 'class="foot"' not in st
     intro_a = db.intro_map(alisa["id"])
     codes = [c for c in intro_a if catalog.product(c)][:20]
     for args in ((14, codes, codes[:2], {"code": codes[0], "n": 21}), (11, [], [], None)):

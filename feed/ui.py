@@ -862,6 +862,7 @@ def search_result(child, query: str, codes: list[str], recipes: list[dict],
         fit = [r for r in recipes if r["age_from"] <= months]
         tail = "" if len(fit) == len(recipes) else f", підходять за віком {len(fit)}"
         lines.append(f"👨‍🍳 Рецептів: <b>{len(recipes)}</b>{tail}")
+        lines.append("<i>Їли таку страву? Відкрий рецепт - там «🍽 Записати, що їли».</i>")
         rows += [[_recipe_button(r, months, "s")] for r in recipes]
 
     if codes:
@@ -966,7 +967,7 @@ def recipe_card(child, rid: str, stock: list[str] | None = None,
     parts.append("<h4>Як готувати</h4><ol>" + "".join(f"<li>{esc(x)}</li>" for x in r["steps"]) + "</ol>")
     parts.append(f"<blockquote><b>💡 Порада.</b> {esc(r['tips'])}</blockquote>")
     parts.append(f"<h4>❄️ Заморозка</h4><blockquote expandable>{esc(r['freeze'])}</blockquote>")
-    rows = [[B("🍽 Подали цю страву", callback_data=f"f:ru:{rid}", style="success")],
+    rows = [[B("🍽 Записати, що їли", callback_data=f"f:ru:{rid}", style="success")],
             [B(back[0], callback_data=back[1]), B("🏠 Головна", callback_data="f:home")]]
     return Rich("".join(parts)), M(rows)
 

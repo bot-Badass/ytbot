@@ -1082,7 +1082,10 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     if action == "ru":
         recipe = catalog.recipe(parts[2])
-        context.user_data["draft"] = list(recipe["products"])[:6]
+        if not recipe:
+            return await _show(update, *ui.recipes_screen(child, False, db.pantry_codes(fid)))
+        # страва цілком: усі продукти, без обрізання (борщ з куркою - 7, сметана губилась)
+        context.user_data["draft"] = list(dict.fromkeys(recipe["products"]))[:MAX_PLATE]
         return await _show(update, *ui.pick_kind(context.user_data["draft"], _meal_day(context), _meal_at(context), intro))
 
     if action == "diary":
