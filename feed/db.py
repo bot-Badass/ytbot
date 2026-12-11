@@ -265,8 +265,9 @@ def touch_intro(child_id: int, code: str, ts: int) -> bool:
     """Позначає продукт як спробуваний. True якщо це перше знайомство."""
     row = q1("SELECT * FROM intro WHERE child_id=? AND code=?", (child_id, code))
     if row:
-        run("UPDATE intro SET last_ts=?, times=times+1 WHERE child_id=? AND code=?",
-            (ts, child_id, code))
+        # запис заднім числом не відкочує last_ts і може посунути перше знайомство раніше
+        run("UPDATE intro SET last_ts=MAX(last_ts, ?), first_ts=MIN(first_ts, ?), times=times+1 "
+            "WHERE child_id=? AND code=?", (ts, ts, child_id, code))
         return False
     run("INSERT INTO intro(child_id, code, first_ts, last_ts, times) VALUES(?,?,?,?,1)",
         (child_id, code, ts, ts))

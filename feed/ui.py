@@ -64,6 +64,11 @@ def day_label(day: date | None) -> str:
     return day.strftime("%d.%m.%Y")
 
 
+def when_label(day: date | None, at: str | None = None) -> str:
+    """«вчора», «22.06.2026, 11:30», «сьогодні, 11:30»."""
+    return day_label(day) + (f", {at}" if at else "")
+
+
 def birth_date(child) -> date:
     return date.fromisoformat(child["birth_date"])
 
@@ -344,9 +349,9 @@ def balance_hint(codes: list[str]) -> str:
 
 
 def draft(child, codes: list[str], intro: dict, group: str | None = None,
-          show_rare: bool = False) -> tuple[str, M]:
+          show_rare: bool = False, when: str = "") -> tuple[str, M]:
     months = months_of(child)
-    head = ["🍽 <b>Нова тарілка</b>", ""]
+    head = ["🍽 <b>Нова тарілка</b>" + (f" · 📅 {esc(when)}" if when else ""), ""]
     if codes:
         head.append("У тарілці: " + ", ".join(catalog.label(c) for c in codes))
     head.append(balance_hint(codes))
@@ -404,26 +409,47 @@ def draft(child, codes: list[str], intro: dict, group: str | None = None,
     return "\n".join(head), M(rows)
 
 
-def pick_kind(codes: list[str], day: date | None = None) -> tuple[str, M]:
-    now_h = datetime.now(TZ).hour
+def pick_kind(codes: list[str], day: date | None = None, at: str | None = None,
+              intro: dict | None = None) -> tuple[str, M]:
+    now_h = int(at[:2]) if at else datetime.now(TZ).hour
     guess = "breakfast" if now_h < 11 else "lunch" if now_h < 15 else "dinner" if now_h < 21 else "snack"
     today = datetime.now(TZ).date()
     text = ("Який це прийом їжі?\n\nУ тарілці: "
             + ", ".join(catalog.label(c) for c in codes)
-            + f"\nКоли: <b>{day_label(day)}</b>")
+            + f"\nКоли: <b>{when_label(day, at)}</b>")
+    if intro is not None:
+        text += first_time_note(codes, intro)
     rows = _rows([B(("• " if k == guess else "") + name, callback_data=f"f:save:{k}")
                   for k, name in catalog.MEAL_KINDS])
     picked = day or today
     rows.append([B(("• " if picked == today else "") + "Сьогодні", callback_data="f:day:0"),
                  B(("• " if picked == today - timedelta(days=1) else "") + "Вчора",
                    callback_data="f:day:1"),
-                 B("📅 Інша дата", callback_data="f:day:ask")])
+                 B("📅 Інша дата/час", callback_data="f:day:ask")])
     rows.append([B("‹ Назад", callback_data="f:new_keep")])
     return text, M(rows)
 
 
-MEAL_DATE_PROMPT = ("📅 Якого числа це було? Формат: <code>03.09.2026</code>\n\n"
-                    "Можна записати заднім числом за будь-який день цього року.")
+MEAL_DATE_PROMPT = ("📅 Коли це було? Напиши дату, можна з часом:\n"
+                    "<code>22.06</code> · <code>03.09.2026</code> · <code>вчора 11:30</code> · "
+                    "<code>11:30</code> (сьогодні)\n\n"
+                    "Записати можна за будь-який день за останній рік.")
+
+
+def first_time_note(codes: list[str], intro: dict) -> str:
+    """Попередження перед записом страви: що з неї дитина їсть уперше."""
+    fresh = [c for c in dict.fromkeys(codes) if c not in intro]
+    if not fresh:
+        return ""
+    allerg = [c for c in fresh if (catalog.product(c) or {}).get("allergen")]
+    text = "\n\n🆕 Уперше: " + ", ".join(catalog.label(c) for c in fresh) + "."
+    if len(fresh) > 1:
+        text += (" Кілька нових за раз: якщо буде реакція, не зрозуміти, на що."
+                 " Якщо щось із цього дитина вже їла раніше, просто збережи."
+                 " Прибрати зайве - «‹ Назад».")
+    if allerg:
+        text += "\n❗ Серед нових є алерген: " + ", ".join(catalog.name(c) for c in allerg) + "."
+    return text
 
 
 def meal_record(child, codes: list[str], kind: str, ts: int | None = None) -> str:
@@ -442,14 +468,16 @@ def meal_record(child, codes: list[str], kind: str, ts: int | None = None) -> st
     return f"{head}\n{line}{tail}"
 
 
-def after_save(child, intro: dict, fresh: list[str]) -> tuple[str, M]:
+def after_save(child, intro: dict, fresh: list[str], ts: int | None = None) -> tuple[str, M]:
     """Окреме повідомлення після запису: попередження і навігація."""
     if not fresh:
         return home(child, intro)
+    recent = ts is None or db.now() - ts < 2 * 86400
     parts = ["<h4>🆕 Нові продукти: " + ", ".join(catalog.label(c) for c in fresh) + "</h4>",
              "<p>Правило трьох днів: тримаємо новий продукт у меню 2-3 дні поспіль "
              "і не вводимо інший новий, щоб реакцію було видно однозначно.</p>",
-             "<p>Нагадаю ввечері спитати, як пройшло.</p>"]
+             "<p>Нагадаю ввечері спитати, як пройшло.</p>" if recent else
+             "<p>Якщо тоді була реакція, познач її кнопкою нижче.</p>"]
     for c in fresh:
         prod = catalog.product(c)
         if prod and prod.get("allergen"):
@@ -970,6 +998,10 @@ def diary(child, offset: int = 0) -> tuple[str, M]:
         parts.append("<table><tr><th>Час</th><th>Прийом</th><th>Що їли</th></tr>" + body + "</table>")
         parts.append("<p><i>" + plural(len(meals), "прийом", "прийоми", "прийомів") + " · "
                      + plural(len(codes_all), "продукт", "продукти", "продуктів") + "</i></p>")
+    if offset == 0:
+        rows.append([B("🍽 Записати прийом їжі", callback_data="f:new", style="success")])
+    else:
+        rows.append([B(f"➕ Записати за {label}", callback_data=f"f:day:{-offset}")])
     nav = [B("‹ Раніше", callback_data=f"f:diary:{offset - 1}")]
     if offset < 0:
         nav.append(B("Пізніше ›", callback_data=f"f:diary:{offset + 1}"))
@@ -1687,11 +1719,12 @@ def _guide_text(key: str) -> str:
             "<b>1. Профіль дитини.</b> Імʼя, дата народження, стать. Стать потрібна "
             "тільки для таблиць зростання ВООЗ: вони різні для дівчаток і хлопчиків.\n\n"
             "<b>2. Перший запис.</b> «🍽 Записати прийом їжі» → обери продукти "
-            "(до 6 за раз) → «✅ Подали» → вкажи, який це прийом їжі. Два-три тапи.\n\n"
+            "(до 12 за раз) → «✅ Подали» → вкажи, який це прийом їжі. Два-три тапи.\n\n"
             "<b>3. Далі буде швидше.</b> Запис відкривається на вкладці «🧊 З холодильника», "
             "поруч «⭐ Часте» - те, що ви даєте найчастіше. Щоденний запис коштує пару дотиків.\n\n"
             "<b>4. Забули записати?</b> На екрані вибору прийому їжі є «Сьогодні / Вчора / "
-            "📅 Інша дата» - запис ляже в потрібний день.\n\n"
+            "📅 Інша дата/час» - запис ляже в потрібний день. Або в щоденнику відкрий "
+            "той день і натисни «➕ Записати за ...».\n\n"
             "<b>Що лишається в чаті.</b> Кожен запис приходить окремим повідомленням "
             "без кнопок. Його вже ніщо не перезапише: гортаєш чат і бачиш, що дитина "
             "їла сьогодні, вчора і тиждень тому.\n\n"

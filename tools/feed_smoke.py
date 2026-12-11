@@ -99,6 +99,17 @@ def check_kb(where: str, kb) -> None:
         errors.append(f"{where}: клавіатура {size} байт, ліміт близько 8 КБ")
 
 
+def callbacks(kb) -> list[str]:
+    """Усі callback_data останньої клавіатури (rich - json-рядок, звичайна - обʼєкт)."""
+    if not kb:
+        return []
+    if isinstance(kb, str):
+        kb = json.loads(kb)
+    if isinstance(kb, dict):
+        return [b.get("callback_data", "") for row in kb["inline_keyboard"] for b in row]
+    return [b.callback_data for row in kb.inline_keyboard for b in row]
+
+
 class Sent(list):
     """Екрани по черзі. Повідомлення про досягнення йдуть окремо (ach), бо приходять
     після екрана дії, і тоді sent[-1] перестав би бути цим екраном."""
@@ -165,6 +176,7 @@ class Message:
     async def reply_text(self, text, **kw):
         check_text("reply", text)
         check_kb("reply", kw.get("reply_markup"))
+        self.bot.last_kb = kw.get("reply_markup") or ""
         self.bot.sent.append(text)
 
 
@@ -515,6 +527,66 @@ async def main() -> None:
     assert o_from <= last < o_to, "запис не потрапив у вказану дату"
     await press("f:day:0")
     print(f"запис заднім числом: вчора і {old.strftime('%d.%m')} лягли у свої дні")
+
+    # ── 11.12: дата і час до вибору продуктів, з щоденника і з вільного тексту ──
+    from datetime import datetime as _dt
+    kyiv_today = _dt.now(ui.TZ).date()
+    await press("f:diary:-1")
+    assert "f:day:1" in callbacks(bot.last_kb), "у вчорашньому щоденнику немає «Записати за вчора»"
+    await press("f:day:1")                       # спершу день, потім продукти
+    assert "📅 вчора" in bot.sent[-1], f"конструктор не показує дату: {bot.sent[-1][:80]}"
+    await press("f:sel:kabachok")
+    assert "📅 вчора" in bot.sent[-1], "дата загубилась після вибору продукту"
+    await press("f:save")
+    assert "вчора" in bot.sent[-1]
+    await press("f:save:breakfast")
+    last = db.q1("SELECT id, ts FROM meal ORDER BY id DESC LIMIT 1")
+    y_from, y_to, _ = ui.day_bounds(-1)
+    assert y_from <= last["ts"] < y_to, "запис з вчорашнього щоденника ліг не у вчора"
+    await press("f:diary:-1")
+    assert "Кабачок" in bot.sent[-1], "вчорашній запис не видно у вчорашньому щоденнику"
+    await press("f:new")                          # «Записати» з головної - знову сьогодні
+    assert "📅" not in bot.sent[-1].split(chr(10))[0], "дата не скинулась на сьогодні"
+    await press("f:home")
+    # час: «📅 Інша дата/час» → «вчора 11:30»
+    await press("f:new")
+    await press("f:sel:banan")
+    await press("f:save")
+    await press("f:day:ask")
+    await say("вчора 11:30")
+    assert "вчора, 11:30" in bot.sent[-1], bot.sent[-1][:120]
+    await press("f:save:lunch")
+    ts = db.q1("SELECT ts FROM meal ORDER BY id DESC LIMIT 1")["ts"]
+    assert ui.local(ts).strftime("%d %H:%M") == (kyiv_today - _td(days=1)).strftime("%d") + " 11:30", \
+        f"час не той: {ui.local(ts)}"
+    # дата без продуктів у запиті → одразу конструктор з датою
+    await press("f:new")
+    await press("f:day:ask")
+    await say("22.06")
+    assert "📅" in bot.sent[-1] and "Нова тарілка" in bot.sent[-1], bot.sent[-1][:80]
+    await press("f:home")
+    # backdated запис не відкочує last_ts і не робить продукт «новим» удруге
+    banan = db.intro_map(child["id"])["banan"]
+    assert banan["last_ts"] >= banan["first_ts"]
+    # живі фрази з пошуку ведуть на кнопку запису за потрібний день
+    for q, want in [("Як вести продукт за вчора?", "f:day:1"),
+                    ("Як вести що вперше вчора пробували?", "f:day:1"),
+                    ("Ні, це було 22 червня", "f:day:"),
+                    ("Сьогодні об 11:30 був прийом", "f:day:0:1130"),
+                    ("Як вести продукт задеім числом?", "f:day:1"),
+                    ("Новий день", "f:diary")]:
+        await handlers.on_free_text(Update(bot, max_u, text=q), ctx)
+        got = callbacks(bot.last_kb)
+        assert any(c.startswith(want) for c in got), f"«{q}» -> {got}"
+    await press("f:day:0:1130")
+    await press("f:sel:kabachok")
+    await press("f:save")
+    await press("f:save:snack")
+    ts = db.q1("SELECT ts FROM meal ORDER BY id DESC LIMIT 1")["ts"]
+    if _dt.now(ui.TZ).strftime("%H:%M") >= "11:30":
+        assert ui.local(ts).strftime("%H:%M") == "11:30", ui.local(ts)
+    assert ui.local(ts).date() == kyiv_today
+    print("запис за дату/час: з щоденника, з тексту «вчора 11:30», живі фрази -> кнопка запису")
 
     # ── що ввести далі ──
     await press("f:next")

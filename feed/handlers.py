@@ -100,13 +100,107 @@ def _meal_day(context: ContextTypes.DEFAULT_TYPE) -> date | None:
         return None
 
 
+def _meal_at(context: ContextTypes.DEFAULT_TYPE) -> str | None:
+    at = context.user_data.get("at")
+    return at if isinstance(at, str) and TIME_RE.fullmatch(at) else None
+
+
 def _meal_ts(context: ContextTypes.DEFAULT_TYPE, kind: str) -> int | None:
     """None означає «зараз» - тоді add_meal сам поставить поточний час."""
     day = _meal_day(context)
-    if not day or day == datetime.now(ui.TZ).date():
+    at = _meal_at(context)
+    today = datetime.now(ui.TZ).date()
+    if at:
+        h, mi = (int(x) for x in at.split(":"))
+        moment = datetime.combine(day or today, time(h, mi), ui.TZ)
+        return min(int(moment.timestamp()), db.now())
+    if not day or day == today:
         return None
     moment = datetime.combine(day, time(MEAL_HOUR.get(kind, 12), 0), ui.TZ)
     return int(moment.timestamp())
+
+
+def _meal_when(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """Підпис дати для конструктора тарілки: порожньо, якщо пишемо «зараз»."""
+    day, at = _meal_day(context), _meal_at(context)
+    if not at and (not day or day == datetime.now(ui.TZ).date()):
+        return ""
+    return ui.when_label(day, at)
+
+
+def _set_day(context: ContextTypes.DEFAULT_TYPE, day: date, at: str | None = None) -> None:
+    context.user_data["day"] = day.isoformat()
+    if at:
+        context.user_data["at"] = at
+    else:
+        context.user_data.pop("at", None)
+
+
+def _forget_day(context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data.pop("day", None)
+    context.user_data.pop("at", None)
+
+
+MONTHS_GEN = ("січ", "лют", "берез", "квіт", "трав", "черв",
+              "лип", "серп", "верес", "жовт", "листоп", "груд")
+TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+WORD_DAYS = (("позавчора", 2), ("вчора", 1), ("учора", 1), ("сьогодні", 0))
+
+
+def parse_when(text: str, loose: bool = False) -> tuple[date, str | None] | None:
+    """Дата і, можливо, час прийому їжі з тексту: «22.06», «22 червня 11:30», «вчора»,
+    «сьогодні об 11:30». Без року - найближча минула така дата. Межа - рік назад.
+
+    loose=True - вільний текст поза запитом дати («Ні, це було 22 червня»): там
+    «сьогодні» без часу нічого не означає, бо пишуть його в будь-яких питаннях."""
+    low = text.lower().replace("’", "ʼ")
+    today = datetime.now(ui.TZ).date()
+    at = None
+    m = TIME_RE.search(low)
+    if m:
+        at = f"{int(m.group(1)):02d}:{m.group(2)}"
+        low = low[:m.start()] + " " + low[m.end():]
+    day = None
+    found_word = False
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", low)
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+    else:
+        y = None
+        m = re.search(r"(?<!\d)(\d{1,2})(?:\.(\d{1,2})(?:\.(\d{4}|\d{2}))?|/(\d{1,2})/(\d{4}))(?!\d)", low)
+        if m:
+            d, mo = int(m.group(1)), int(m.group(2) or m.group(4))
+            yy = m.group(3) or m.group(5)
+            if yy:
+                y = int(yy) + (2000 if len(yy) == 2 else 0)
+        else:
+            m = re.search(r"(?<!\d)(\d{1,2})\s+(" + "|".join(MONTHS_GEN) + r")\w*", low)
+            if m:
+                d, mo = int(m.group(1)), MONTHS_GEN.index(m.group(2)) + 1
+    if m:
+        try:
+            day = date(y or today.year, mo, d)
+        except ValueError:
+            return None
+        if y is None and day > today:
+            try:
+                day = date(today.year - 1, mo, d)
+            except ValueError:
+                return None
+    else:
+        for word, back in WORD_DAYS:
+            if re.search(r"(?<![а-яіїєґʼ])" + word, low):
+                day, found_word = today - timedelta(days=back), True
+                break
+    if day is None:
+        if not at:
+            return None
+        day = today
+    if day > today or day < today - timedelta(days=365):
+        return None
+    if loose and found_word and day == today and not at:
+        return None
+    return day, at
 
 
 def _guess_kind() -> str:
@@ -390,20 +484,22 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         raise ApplicationHandlerStop
 
     if kind == "mealdate":
-        value = _parse_date(text)
-        if not value:
-            await update.message.reply_text("Не зрозумів дату. Напиши як 03.09.2026.")
+        when = parse_when(text)
+        if not when:
+            await update.message.reply_text(
+                "Не зрозумів дату. Напиши як 03.09.2026, 22.06 або «вчора 11:30».")
             raise ApplicationHandlerStop
         context.user_data.pop("await", None)
-        context.user_data["day"] = value.isoformat()
+        _set_day(context, *when)
         d = _draft(context)
         if not d:
-            t, kb = ui.home(child, db.intro_map(child["id"]))
-            await update.message.reply_text(
-                f"Записую за {ui.day_label(value)}. Обери, що було в тарілці.")
+            # одразу конструктор з датою: з головної «Записати» скинуло б її на сьогодні
+            tab = context.user_data.get("grp") or "fav"
+            t, kb = ui.draft(child, d, db.intro_map(child["id"]), tab, _rare(child["family_id"]),
+                             when=_meal_when(context))
             await _send(update, t, kb)
             raise ApplicationHandlerStop
-        t, kb = ui.pick_kind(d, value)
+        t, kb = ui.pick_kind(d, when[0], when[1], db.intro_map(child["id"]))
         await _send(update, t, kb)
         raise ApplicationHandlerStop
 
@@ -433,12 +529,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 def _save_meal(child, codes: list[str], kind: str, user_id: int,
                ts: int | None = None) -> list[str]:
     intro_before = db.intro_map(child["id"])
+    codes = list(dict.fromkeys(codes))
     fresh = [c for c in codes if c not in intro_before]
     db.add_meal(child["id"], kind, codes, user_id, ts=ts)
-    now = db.now()
+    base = ts or db.now()
     for code in fresh:
-        db.add_nudge(child["id"], code, _tonight_ts(), "reaction_check")
-        db.add_nudge(child["id"], code, now + 3 * 86400, "three_day")
+        # запис заднім числом: про реакцію питаємо, лише якщо це було вчора чи сьогодні
+        if db.now() - base < 2 * 86400:
+            db.add_nudge(child["id"], code, _tonight_ts(), "reaction_check")
+        db.add_nudge(child["id"], code, base + 3 * 86400, "three_day")
     return fresh
 
 
@@ -484,7 +583,7 @@ async def _record_and_continue(update: Update, context: ContextTypes.DEFAULT_TYP
     if not posted:
         await _send(update, record)
 
-    text, kb = ui.after_save(child, db.intro_map(child["id"]), fresh)
+    text, kb = ui.after_save(child, db.intro_map(child["id"]), fresh, ts)
     await _send(update, text, kb)
 
 
@@ -634,7 +733,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if action == "home":
         context.user_data["draft"] = []
         context.user_data.pop("await", None)
-        context.user_data.pop("day", None)
+        _forget_day(context)
         return await _show(update, *ui.home(child, intro))
 
     if action == "prep":
@@ -695,6 +794,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     if action == "new":
         context.user_data["draft"] = []
+        _forget_day(context)     # «Записати» з головної - завжди за сьогодні
         # починаємо з холодильника: майже завжди дитині дають те, що вдома вже є
         tab = "fridge" if db.pantry_codes(fid) else "fav"
         context.user_data["grp"] = tab
@@ -702,11 +802,13 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     if action == "new_keep":
         tab = context.user_data.get("grp", "fav")
-        return await _show(update, *ui.draft(child, _draft(context), intro, tab, show_rare))
+        return await _show(update, *ui.draft(child, _draft(context), intro, tab, show_rare,
+                                             when=_meal_when(context)))
 
     if action == "grp":
         context.user_data["grp"] = parts[2]
-        return await _show(update, *ui.draft(child, _draft(context), intro, parts[2], show_rare))
+        return await _show(update, *ui.draft(child, _draft(context), intro, parts[2], show_rare,
+                                             when=_meal_when(context)))
 
     if action == "sel":
         code = parts[2]
@@ -721,19 +823,20 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             d.append(code)
         # лишаємось на тій самій вкладці: інакше вибір з холодильника викидав у «Овочі»
         tab = context.user_data.get("grp") or catalog.key_of(code)
-        return await _show(update, *ui.draft(child, d, intro, tab, show_rare))
+        return await _show(update, *ui.draft(child, d, intro, tab, show_rare,
+                                             when=_meal_when(context)))
 
     if action == "save":
         d = _draft(context)
         if not d:
             return await _show(update, *ui.draft(child, d, intro, "fav"))
         if len(parts) == 2:
-            return await _show(update, *ui.pick_kind(d, _meal_day(context)))
+            return await _show(update, *ui.pick_kind(d, _meal_day(context), _meal_at(context), intro))
         kind = parts[2]
         ts = _meal_ts(context, kind)
         fresh = _save_meal(child, d, kind, user.id, ts)
         context.user_data["draft"] = []
-        context.user_data.pop("day", None)
+        _forget_day(context)
         return await _record_and_continue(update, context, child, d, kind, fresh, ts)
 
     if action == "day":
@@ -742,12 +845,16 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if choice == "ask":
             context.user_data["await"] = {"k": "mealdate"}
             return await _show(update, ui.MEAL_DATE_PROMPT)
-        back = datetime.now(ui.TZ).date() - timedelta(days=int(choice))
-        context.user_data["day"] = back.isoformat()
+        if not choice.isdigit():
+            return await _show(update, *ui.home(child, intro))
+        back = datetime.now(ui.TZ).date() - timedelta(days=min(int(choice), 365))
+        hhmm = parts[3] if len(parts) > 3 and len(parts[3]) == 4 and parts[3].isdigit() else ""
+        _set_day(context, back, f"{hhmm[:2]}:{hhmm[2:]}" if hhmm else None)
         if not d:
             return await _show(update, *ui.draft(child, d, intro,
-                                                 context.user_data.get("grp", "fav"), show_rare))
-        return await _show(update, *ui.pick_kind(d, back))
+                                                 context.user_data.get("grp", "fav"), show_rare,
+                                                 when=_meal_when(context)))
+        return await _show(update, *ui.pick_kind(d, back, _meal_at(context), intro))
 
     if action == "quick":
         code, kind = parts[2], _guess_kind()
@@ -916,7 +1023,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if action == "plu":
         plate = catalog.plate(parts[2])
         context.user_data["draft"] = list(plate["items"])[:6]
-        return await _show(update, *ui.pick_kind(context.user_data["draft"], _meal_day(context)))
+        return await _show(update, *ui.pick_kind(context.user_data["draft"], _meal_day(context), _meal_at(context), intro))
 
     if action == "gen":
         context.user_data["plate_back"] = "f:gen"
@@ -933,7 +1040,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if action == "gu":
         codes = suggest.decode(parts[2])[:6]
         context.user_data["draft"] = codes
-        return await _show(update, *ui.pick_kind(codes, _meal_day(context)))
+        return await _show(update, *ui.pick_kind(codes, _meal_day(context), _meal_at(context), intro))
 
     if action == "have":
         context.user_data["await"] = {"k": "have"}
@@ -976,7 +1083,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if action == "ru":
         recipe = catalog.recipe(parts[2])
         context.user_data["draft"] = list(recipe["products"])[:6]
-        return await _show(update, *ui.pick_kind(context.user_data["draft"], _meal_day(context)))
+        return await _show(update, *ui.pick_kind(context.user_data["draft"], _meal_day(context), _meal_at(context), intro))
 
     if action == "diary":
         offset = int(parts[2]) if len(parts) > 2 else 0
@@ -1180,6 +1287,19 @@ async def on_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         context.user_data["rq"] = {"q": query[:200], "rfind": 0}   # «‹ До пошуку» з картки рецепта
         text, kb = _search_screen(child, query, res, False)
         await _send(update, text, kb)
+        return
+    when = None if "народж" in query.lower() else parse_when(query, loose=True)
+    if when:
+        # «Ні, це було 22 червня», «сьогодні об 11:30 був прийом»: одразу кнопка запису
+        day, at = when
+        back = (datetime.now(ui.TZ).date() - day).days
+        label = ui.when_label(day, at)
+        cb = f"f:day:{back}" + (f":{at.replace(':', '')}" if at else "")
+        await update.message.reply_text(
+            f"📅 Записати прийом за {label}? Обереш продукти, і запис ляже в цей день щоденника.",
+            reply_markup=M([[B(f"🍽 Записати за {label}", callback_data=cb)],
+                            [B(f"📔 Щоденник за {ui.day_label(day)}", callback_data=f"f:diary:{-back}")],
+                            [B("🏠 Головна", callback_data="f:home")]]))
         return
     tip = search.hint(query)
     if tip:
