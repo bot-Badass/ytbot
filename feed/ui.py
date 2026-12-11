@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import zlib
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -194,6 +195,7 @@ def home(child, intro: dict) -> tuple[str, M]:
         [B("🍽 Записати прийом їжі", callback_data="f:new", style="success")],
         [B(f"🧊 Холодильник{fridge}", callback_data="f:fr"),
          B("🎯 Що ввести далі", callback_data="f:next", style="primary")],
+        [B("📅 Що дати завтра", callback_data="f:plan")],
         [B("🥕 Продукти", callback_data="f:lib"), B("👨‍🍳 Рецепти", callback_data="f:rec")],
         [B("📔 Щоденник", callback_data="f:diary"), B("📈 Зростання", callback_data="f:grow")],
         [B("🏅 Досягнення", callback_data="f:ach"), B("⚙️ Налаштування", callback_data="f:set")],
@@ -1151,7 +1153,22 @@ def new_achievement(child, got: list[tuple[str, int]], user_id: int = 0) -> tupl
                *([[share_button(user_id)]] if user_id else [])]))
 
 
-def plan_tomorrow(child, plan: dict) -> tuple[str, M]:
+def familiar_recipes(child, intro: dict, skip: tuple[str, ...] = (), limit: int = 2) -> list[dict]:
+    """Рецепти, де дитина вже знає всі продукти: за віком і подачею родини.
+    Порядок міняється щодня, щоб «Що дати завтра» не радило те саме."""
+    months = months_of(child)
+    hold = set(suggest.holding(intro, db.now()))
+    eats = {c for c, r in intro.items() if r["status"] in ("ok", "trying") and c not in hold}
+    style = family_style(child)
+    fit = [r for r in catalog.recipes()
+           if r["id"] not in skip and r["age_from"] <= months and set(r["products"]) <= eats
+           and catalog.recipe_fits_style(r, style)]
+    seed = datetime.now(TZ).date().toordinal() + child["id"]
+    fit.sort(key=lambda r: zlib.crc32(f"{seed}:{r['id']}".encode()))
+    return fit[:limit]
+
+
+def plan_tomorrow(child, plan: dict, intro: dict | None = None) -> tuple[str, M]:
     """План на завтра: один новий продукт і решта дня зі знайомого."""
     months = months_of(child)
     focus = plan["hold"] or plan["new"]
@@ -1183,6 +1200,11 @@ def plan_tomorrow(child, plan: dict) -> tuple[str, M]:
     if plan["recipe"]:
         r = plan["recipe"]
         parts.append(f"<p>📖 Підійде рецепт: <b>{esc(r['title'])}</b> - усе, крім нового, вже введено.</p>")
+    # 11.12 «що дати завтра?»: ще 1-2 страви цілком зі знайомого
+    known_recipes = familiar_recipes(child, intro or {}, (plan["recipe"]["id"],) if plan["recipe"] else ())
+    if known_recipes:
+        parts.append("<h4>👨‍🍳 Страви зі знайомого</h4><p>Усі продукти дитина вже їла: "
+                     + ", ".join(f"<b>{esc(r['title'])}</b>" for r in known_recipes) + ".</p>")
 
     rows = []
     if focus:
@@ -1196,6 +1218,7 @@ def plan_tomorrow(child, plan: dict) -> tuple[str, M]:
         rows.append(nav)
     if plan["recipe"]:
         rows.append([B("📖 Рецепт", callback_data=f"f:r:{plan['recipe']['id']}")])
+    rows += [[_recipe_button(r, months)] for r in known_recipes]
     rows.append([B("‹ Що ввести далі", callback_data="f:next"), B("🏠 Головна", callback_data="f:home")])
     return Rich("".join(parts)), M(rows)
 

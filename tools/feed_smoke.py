@@ -1254,6 +1254,25 @@ async def main() -> None:
             assert "f:eaten" in callbacks(bot.last_kb), f"«{q}» -> {callbacks(bot.last_kb)}"
     print("що вже їли: групи, дати першого запису, 203 продукти влазять; щоденник гортає дні з записами")
 
+    # ── 11.12: «Що дати завтра» - новий за планом + страви зі знайомого, кнопка на головній ──
+    await press("f:home", u7, c7)
+    assert "f:plan" in callbacks(bot.last_kb), "на головній немає «Що дати завтра»"
+    k7_intro = db.intro_map(k7["id"])
+    fam = ui.familiar_recipes(k7, k7_intro)
+    for r in fam:
+        assert set(r["products"]) <= set(k7_intro) and r["age_from"] <= ui.months_of(k7), r["id"]
+    assert fam, "для 7 міс з 14 продуктами не знайшлось жодної страви зі знайомого"
+    await press("f:plan", u7, c7)
+    assert "Страви зі знайомого" in bot.sent[-1] and f"f:r:{fam[0]['id']}" in callbacks(bot.last_kb), bot.sent[-1][:300]
+    for q in ("Що дати завтра?", "що дати завтра", "Що дати завтра ?"):
+        await handlers.on_free_text(Update(bot, u7, text=q), c7)
+        assert "План на завтра" in bot.sent[-1], f"«{q}» -> {bot.sent[-1][:80]}"
+    await handlers.on_free_text(Update(bot, u5, text="Що дати завтра?"), c5)
+    assert "Готуємось" in bot.sent[-1] or "6 місяців" in bot.sent[-1], bot.sent[-1][:120]
+    await press("f:plan:o", u13, c13)
+    await press("f:plan:m", u13, c13)
+    print(f"що дати завтра: кнопка на головній, страв зі знайомого {len(fam)}, пошук веде на план")
+
     print("алергени і залізо: 5/7/13 міс, сліди не рахуються, нагляд/не підходить, пошук веде на екрани")
 
     print(f"\nнайбільша клавіатура: {widest[1]} кнопок, {widest[2]} байт - {widest[0]}")

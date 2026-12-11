@@ -961,19 +961,7 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return await _show(update, *ui.next_up(child, intro, items, hold, stock))
 
     if action == "plan":
-        sub = parts[2] if len(parts) > 2 else ""
-        last = context.user_data.get("plan_new")
-        skip = context.user_data.get("planskip", []) if sub == "o" else []
-        if sub == "o" and last:
-            skip = skip + [last]
-        plan = suggest.day_plan(ui.feed_months(child), intro, db.now(), exclude=set(skip),
-                                keep=last if sub == "m" else None)
-        if sub == "o" and not plan["new"] and skip:     # перебрали все - по колу
-            skip = []
-            plan = suggest.day_plan(ui.feed_months(child), intro, db.now())
-        context.user_data["planskip"] = skip
-        context.user_data["plan_new"] = plan["new"]
-        return await _show(update, *ui.plan_tomorrow(child, plan))
+        return await _show(update, *_plan_screen(child, intro, context, parts[2] if len(parts) > 2 else ""))
 
     if action == "nxfr":
         codes = context.user_data.get("next", [])
@@ -1279,6 +1267,24 @@ async def _invite_in_text(update: Update, query: str) -> bool:
     return True
 
 
+def _plan_screen(child, intro: dict, context: ContextTypes.DEFAULT_TYPE, sub: str = ""):
+    """«📅 Що дати завтра»: sub o - інший новий, m - інше меню з тим самим новим."""
+    if ui.months_of(child) < ui.PREP_UNTIL and not intro:
+        return ui.prep(child)
+    last = context.user_data.get("plan_new")
+    skip = context.user_data.get("planskip", []) if sub == "o" else []
+    if sub == "o" and last:
+        skip = skip + [last]
+    plan = suggest.day_plan(ui.feed_months(child), intro, db.now(), exclude=set(skip),
+                            keep=last if sub == "m" else None)
+    if sub == "o" and not plan["new"] and skip:     # перебрали все - по колу
+        skip = []
+        plan = suggest.day_plan(ui.feed_months(child), intro, db.now())
+    context.user_data["planskip"] = skip
+    context.user_data["plan_new"] = plan["new"]
+    return ui.plan_tomorrow(child, plan, intro)
+
+
 def _direct_screen(cb: str, child, intro: dict, context: ContextTypes.DEFAULT_TYPE):
     """Екран, на який веде короткий пошуковий запит (search.DIRECT)."""
     if cb == "f:alg":
@@ -1287,6 +1293,8 @@ def _direct_screen(cb: str, child, intro: dict, context: ContextTypes.DEFAULT_TY
         return ui.iron_screen(child, intro)
     if cb == "f:eaten":
         return ui.eaten(child, intro)
+    if cb == "f:plan":
+        return _plan_screen(child, intro, context)
     return ui.home(child, intro)
 
 
