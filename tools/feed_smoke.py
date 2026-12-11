@@ -963,7 +963,7 @@ async def main() -> None:
     await press("f:fbsend", mom, ctx_mom)
     assert db.q1("SELECT 1 FROM feedback WHERE user_id=? AND kind='search'", (mom.id,))
     # пошуки-питання 28-31.10 ведуть на кнопку, а не в «не знайшов»
-    for q, cb in [("Як подивитися що ми вже їли", "f:diary"), ("Що дати завтра ?", "f:plan"),
+    for q, cb in [("Як подивитися що ми вже їли", "f:eaten"), ("Що дати завтра ?", "f:plan"),
                   ("Злаки", "f:lg:grain")]:
         tip = search.hint(q)
         assert tip and tip[2][0][1] == cb, f"«{q}» без підказки {cb}: {tip}"
@@ -1210,7 +1210,50 @@ async def main() -> None:
         await handlers.on_free_text(Update(bot, u7, text=q), c7)
         assert cb in bot.sent[-1], f"«{q}» -> {bot.sent[-1][:80]}"
     await handlers.on_free_text(Update(bot, u7, text="скільки заліза треба дитині на день, підкажіть?"), c7)
+    assert "🥩 Залізо" in bot.sent[-1] or "f:iron" in callbacks(bot.last_kb), "питання про залізо без екрана"
+    await handlers.on_free_text(Update(bot, u7, text="а скільки саме заліза треба дитині на день, підкажіть будь ласка?"), c7)
     assert "f:iron" in callbacks(bot.last_kb), "довге питання про залізо без кнопки екрана"
+    # ── 11.12: «Що вже їли» і гортання щоденника по днях з записами ──
+    await press("f:eaten", u7, c7)
+    assert "Що вже їли" in bot.sent[-1] and "Йогурт" in bot.sent[-1]
+    assert "f:eaten:veg" in callbacks(bot.last_kb)
+    await press("f:eaten:protein", u7, c7)
+    assert "Яйце" in bot.sent[-1] and "⛔" in bot.sent[-1], bot.sent[-1][:300]   # лосось «не підходить»
+    assert "-" in bot.sent[-1]                                    # mark_tried без дати
+    for g in catalog.GROUP_ORDER:
+        await press(f"f:eaten:{g}", u13, c13)
+    # дитина, яка спробувала все: обидва варіанти екрана влазять у ліміти
+    u_all = User(611, "Всеїдна")
+    db.add_child(db.create_family(611, "Всеїдна"), "Всеїдна", "2025-01-01", "girls")
+    k_all = db.child_of(611)
+    c_all = Context(bot)
+    db.mark_tried(k_all["id"], list(catalog.products()))
+    for code in list(catalog.products())[:40]:
+        db.add_meal(k_all["id"], "lunch", [code], 611)
+        db.add_reaction(k_all["id"], code, "rash", 611)
+    await press("f:eaten", u_all, c_all)
+    for g in catalog.GROUP_ORDER:
+        await press(f"f:eaten:{g}", u_all, c_all)
+    # щоденник: «‹ Раніше» перескакує порожні дні
+    y_from, _, _ = ui.day_bounds(-9)
+    db.add_meal(k_all["id"], "lunch", ["banan"], 611, ts=y_from + 13 * 3600)
+    db.add_meal(k_all["id"], "lunch", ["banan"], 611, ts=y_from - 30 * 86400)
+    db.run("DELETE FROM meal WHERE child_id=? AND ts>?", (k_all["id"], y_from + 86400))
+    await press("f:diary", u_all, c_all)
+    assert "f:diary:-9" in callbacks(bot.last_kb), callbacks(bot.last_kb)
+    await press("f:diary:-9", u_all, c_all)
+    assert "Банан" in bot.sent[-1]
+    assert "f:diary:-39" in callbacks(bot.last_kb) and "f:diary:0" in callbacks(bot.last_kb), callbacks(bot.last_kb)
+    for q, want in [("Як подивитися що ми вже їли", "Що вже їли ·"),
+                    ("Як подивитись всі записи", None),
+                    ("Це не за сьогодні це впринципі всі продукти", None)]:
+        await handlers.on_free_text(Update(bot, u7, text=q), c7)
+        if want:
+            assert want in bot.sent[-1], f"«{q}» -> {bot.sent[-1][:80]}"
+        else:
+            assert "f:eaten" in callbacks(bot.last_kb), f"«{q}» -> {callbacks(bot.last_kb)}"
+    print("що вже їли: групи, дати першого запису, 203 продукти влазять; щоденник гортає дні з записами")
+
     print("алергени і залізо: 5/7/13 міс, сліди не рахуються, нагляд/не підходить, пошук веде на екрани")
 
     print(f"\nнайбільша клавіатура: {widest[1]} кнопок, {widest[2]} байт - {widest[0]}")

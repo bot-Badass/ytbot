@@ -313,6 +313,23 @@ def recent_codes(child_id: int, limit: int = 8) -> list[str]:
     return [r["code"] for r in rows]
 
 
+def eaten_log(child_id: int) -> dict[str, sqlite3.Row]:
+    """По кожному продукту: дата першого справжнього запису в щоденнику і скільки разів.
+    intro.first_ts тут не годиться: «вже їли до бота» і «Освоєно» ставлять час відмітки."""
+    return {r["code"]: r for r in q(
+        "SELECT mi.code, MIN(m.ts) first, COUNT(*) n FROM meal_item mi JOIN meal m ON m.id=mi.meal_id "
+        "WHERE m.child_id=? GROUP BY mi.code", (child_id,))}
+
+
+def day_with_meals(child_id: int, ts: int, before: bool) -> int | None:
+    """Найближчий прийом до (before) або після ts - для гортання щоденника без порожніх днів."""
+    if before:
+        row = q1("SELECT MAX(ts) t FROM meal WHERE child_id=? AND ts<?", (child_id, ts))
+    else:
+        row = q1("SELECT MIN(ts) t FROM meal WHERE child_id=? AND ts>=?", (child_id, ts))
+    return row["t"] if row else None
+
+
 def delete_meal(meal_id: int) -> None:
     run("DELETE FROM meal_item WHERE meal_id=?", (meal_id,))
     run("DELETE FROM meal WHERE id=?", (meal_id,))

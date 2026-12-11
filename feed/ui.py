@@ -1001,15 +1001,68 @@ def diary(child, offset: int = 0) -> tuple[str, M]:
         parts.append("<p><i>" + plural(len(meals), "прийом", "прийоми", "прийомів") + " · "
                      + plural(len(codes_all), "продукт", "продукти", "продуктів") + "</i></p>")
     if offset == 0:
-        rows.append([B("🍽 Записати прийом їжі", callback_data="f:new", style="success")])
+        rows.append([B("🍽 Записати прийом їжі", callback_data="f:new", style="success"),
+                     B("➕ За вчора", callback_data="f:day:1")])
     else:
         rows.append([B(f"➕ Записати за {label}", callback_data=f"f:day:{-offset}")])
-    nav = [B("‹ Раніше", callback_data=f"f:diary:{offset - 1}")]
+    # 11.12 «як подивитись всі записи»: гортаємо дні з записами, порожні пропускаємо
+    today = datetime.now(TZ).date()
+    prev_ts = db.day_with_meals(child["id"], ts_from, before=True)
+    next_ts = db.day_with_meals(child["id"], ts_to, before=False) if offset < 0 else None
+    prev_off = (local(prev_ts).date() - today).days if prev_ts else offset - 1
+    next_off = min((local(next_ts).date() - today).days, 0) if next_ts else 0
+    nav = [B("‹ Раніше", callback_data=f"f:diary:{max(prev_off, -365)}")]
     if offset < 0:
-        nav.append(B("Пізніше ›", callback_data=f"f:diary:{offset + 1}"))
+        nav.append(B("Пізніше ›", callback_data=f"f:diary:{next_off}"))
     rows.append(nav)
-    rows.append([B("⚠️ Реакції", callback_data="f:rxlog"), B("📊 Зведення", callback_data="f:stats")])
+    rows.append([B("🗂 Що вже їли", callback_data="f:eaten"), B("📊 Зведення", callback_data="f:stats")])
+    rows.append([B("⚠️ Реакції", callback_data="f:rxlog")])
     rows.append([B("🏆 Моя активність", callback_data="f:act")])
+    rows.append([B("🏠 Головна", callback_data="f:home")])
+    return Rich("".join(parts)), M(rows)
+
+
+def eaten(child, intro: dict, group: str | None = None) -> tuple[str, M]:
+    """«Що ми вже їли»: усе введене по групах. Без групи - лише назви (влазить і 200
+    продуктів), з групою - таблиця з датою першого запису, разами і реакціями."""
+    log = db.eaten_log(child["id"])
+    reacted = {r["code"] for r in db.reactions(child["id"], 500) if r["kind"] != "refuse"}
+    mark_of = {"watch": " 👀", "avoid": " ⛔"}
+    parts = [f"<h3>🗂 Що вже їли · {len(intro)}</h3>",
+             chips(f"{esc(child['name'])}, {growth.age_text(birth_date(child))}",
+                   "👀 під наглядом · ⛔ не підходить · ⚠️ була реакція")]
+    rows: list[list[B]] = []
+    if not intro:
+        parts.append("<p>Поки порожньо. Перший запис - «🍽 Записати прийом їжі».</p>")
+    elif group in catalog.GROUPS:
+        emoji, title = catalog.GROUPS[group]
+        codes = [p["code"] for p in catalog.by_group(group) if p["code"] in intro]
+        codes.sort(key=lambda c: log[c]["first"] if c in log else 0)
+        body = ""
+        for c in codes:
+            r = log.get(c)
+            first = local(r["first"]).strftime("%d.%m.%y") if r else "-"
+            n = r["n"] if r else 0
+            flag = mark_of.get(intro[c]["status"], "") + (" ⚠️" if c in reacted else "")
+            body += f"<tr><td>{catalog.label(c)}{flag}</td><td>{first}</td><td>{n}</td></tr>"
+        parts.append(f"<h4>{emoji} {title} · {len(codes)}</h4>")
+        parts.append("<table><tr><th>Продукт</th><th>Перший раз</th><th>Разів</th></tr>"
+                     + body + "</table>" if codes else "<p>У цій групі ще нічого.</p>")
+        parts.append("<p><i>«-» - відмічено як знайоме без запису в щоденнику.</i></p>")
+        rows.append([B("‹ Усі групи", callback_data="f:eaten")])
+    else:
+        for g in catalog.GROUP_ORDER:
+            codes = [p["code"] for p in catalog.by_group(g) if p["code"] in intro]
+            if not codes:
+                continue
+            emoji, title = catalog.GROUPS[g]
+            names = ", ".join(esc(catalog.name(c)) + mark_of.get(intro[c]["status"], "")
+                              + (" ⚠️" if c in reacted else "") for c in codes)
+            parts.append(f"<p><b>{emoji} {title} · {len(codes)}</b><br>{names}</p>")
+            rows.append([B(f"{emoji} {title} · {len(codes)}", callback_data=f"f:eaten:{g}")])
+        rows = _rows([b for r in rows for b in r])
+        parts.append("<p><i>Тапни групу - покажу, коли спробували вперше і скільки разів.</i></p>")
+    rows.append([B("📔 Щоденник", callback_data="f:diary"), B("❗ Алергени", callback_data="f:alg")])
     rows.append([B("🏠 Головна", callback_data="f:home")])
     return Rich("".join(parts)), M(rows)
 
@@ -1049,7 +1102,7 @@ def stats(child, intro: dict) -> tuple[str, M]:
     rows = []
     if missing:
         rows.append([B("🎯 Що ввести далі", callback_data="f:next", style="primary")])
-    rows.append([B("❗ Алергени по групах", callback_data="f:alg")])
+    rows.append([B("🗂 Що вже їли", callback_data="f:eaten"), B("❗ Алергени", callback_data="f:alg")])
     rows.append([B("‹ Щоденник", callback_data="f:diary"), B("🏠 Головна", callback_data="f:home")])
     return Rich("".join(parts)), M(rows)
 
@@ -1760,7 +1813,7 @@ def allergens_screen(child, intro: dict, stock: list[str] | None = None) -> tupl
             nxt, early = suggest.next_allergen(feed_months(child), intro, stock)
             if nxt and early:
                 parts.append(f"<p>🎯 Наступний алерген за планом: <b>{catalog.label(nxt)}</b>. "
-                             "Порадю його трохи згодом: новий алерген іде першим, коли в меню вже 10+ "
+                             "Пораджу його трохи згодом: новий алерген іде першим, коли в меню вже 10+ "
                              "продуктів і за тиждень не було іншого нового алергену.</p>")
             elif nxt:
                 parts.append(f"<p>🎯 Наступний алерген за планом: <b>{catalog.label(nxt)}</b>. "

@@ -980,6 +980,9 @@ async def _on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         added = db.pantry_add(fid, codes, user.id)
         return await _show(update, *ui.fridge_added(added, [c for c in codes if c not in added]))
 
+    if action == "eaten":
+        return await _show(update, *ui.eaten(child, intro, parts[2] if len(parts) > 2 else None))
+
     if action == "alg":
         return await _show(update, *ui.allergens_screen(child, intro, db.pantry_codes(fid)))
 
@@ -1282,6 +1285,8 @@ def _direct_screen(cb: str, child, intro: dict, context: ContextTypes.DEFAULT_TY
         return ui.allergens_screen(child, intro, db.pantry_codes(child["family_id"]))
     if cb == "f:iron":
         return ui.iron_screen(child, intro)
+    if cb == "f:eaten":
+        return ui.eaten(child, intro)
     return ui.home(child, intro)
 
 
