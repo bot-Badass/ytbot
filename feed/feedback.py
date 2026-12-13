@@ -87,6 +87,26 @@ async def submit(context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str,
     return sent
 
 
+async def _tell_other_owners(context: ContextTypes.DEFAULT_TYPE, who, row, text: str) -> None:
+    """Відгук отримують кілька людей (Max і D.): хто відповів - решті сповіщення з текстом,
+    щоб на те саме питання не відповідали двічі. Reply іде на їхню копію відгуку."""
+    name = html.escape(who.first_name or str(who.id))
+    body = (f"✅ <b>На відгук #{row['id']} вже відповів(ла) {name}</b>\n\n"
+            f"{html.escape(text)}")
+    for chat_id in owners():
+        if chat_id == who.id:
+            continue
+        link = db.q1("SELECT message_id FROM feedback_msg WHERE chat_id=? AND feedback_id=?",
+                     (chat_id, row["id"]))
+        try:
+            await context.bot.send_message(
+                chat_id, body, parse_mode="HTML",
+                reply_to_message_id=link["message_id"] if link else None,
+                allow_sending_without_reply=True)
+        except TelegramError as exc:
+            log.warning("сповіщення про відповідь #%s не дійшло %s: %s", row["id"], chat_id, exc)
+
+
 async def on_owner_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Автор відповів reply-ем на відгук - пересилаємо людині. Решту пропускаємо далі."""
     msg = update.message
@@ -106,6 +126,7 @@ async def on_owner_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                                [B("🏠 Головна", callback_data="f:home")]]))
         db.run("UPDATE feedback SET answered_ts=? WHERE id=?", (db.now(), row["id"]))
         await msg.reply_text(f"✅ Надіслано (відгук #{row['id']}).")
+        await _tell_other_owners(context, user, row, text)
     except TelegramError as exc:
         if "blocked" in str(exc).lower() or "forbidden" in str(exc).lower():
             db.run("UPDATE subscriber SET blocked=1 WHERE user_id=?", (row["user_id"],))

@@ -917,7 +917,7 @@ async def main() -> None:
     print("вільний текст не ламає бота")
 
     # ── зворотний звʼязок ──
-    os.environ["FEEDBACK_TO"] = "909"
+    os.environ["FEEDBACK_TO"] = "909,910"   # Max і D.
     owner = User(909, "Author")
     mom = User(303, "Mom")
     ctx_mom = Context(bot)
@@ -940,6 +940,10 @@ async def main() -> None:
         pass
     assert any(c == mom.id and "Відповідь автора" in t for c, t in bot.to), "відповідь не дійшла людині"
     assert db.q1("SELECT answered_ts FROM feedback WHERE id=?", (fb["id"],))["answered_ts"]
+    assert any(c == 910 and "Відгук #" in t for c, t in bot.to), "відгук не дійшов другому автору"
+    assert any(c == 910 and "вже відповів" in t and "Змінити дату" in t for c, t in bot.to), \
+        "другий автор не дізнався, що на відгук відповіли"
+    assert not any(c == 909 and "вже відповів" in t for c, t in bot.to), "автору сповіщення про власну відповідь"
     # чужий reply (не автор) і reply не на відгук - пропускаються далі
     upd.effective_user = mom
     await feedback.on_owner_reply(upd, Context(bot))
